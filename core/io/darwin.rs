@@ -608,9 +608,7 @@ fn execute_completion(state: &Rc<RefCell<DarwinState>>, c: &mut CompletionInner)
                         return PollResult::Retry;
                     }
                     Err(err)
-                } else if let Err(err) =
-                    set_nonblocking_and_cloexec(accepted).and_then(|_| set_no_sigpipe(accepted))
-                {
+                } else if let Err(err) = set_nonblocking_and_cloexec(accepted) {
                     unsafe {
                         libc::close(accepted);
                     }
