@@ -1,8 +1,12 @@
-//! HTTP/1.1 client for Betelgeuse.
+//! HTTP/1.1 for Betelgeuse.
 //!
-//! The crate provides one thing: [`Fetch`], a caller-driven state machine that
-//! performs a single HTTP request over a Betelgeuse socket. It follows the same
-//! model as the rest of the project — nothing advances unless the caller asks:
+//! The crate provides the two ends of an HTTP exchange, each as a
+//! caller-driven state machine over a Betelgeuse socket. They follow the same
+//! model as the rest of the project: nothing advances unless the caller asks.
+//!
+//! # Client
+//!
+//! [`Fetch`] performs a single request:
 //!
 //! ```no_run
 //! # #![feature(allocator_api)]
@@ -29,11 +33,50 @@
 //! composes with `spawn!`/`io_await!` when a coroutine is more convenient than
 //! an explicit state machine.
 //!
+//! # Server
+//!
+//! [`Serve`] is the other end: it takes over a socket the caller has accepted
+//! and hands back each request as it arrives, for the caller to answer.
+//!
+//! ```no_run
+//! # #![feature(allocator_api)]
+//! # use std::alloc::Global;
+//! # use betelgeuse::{IOLoop, IOSocket, io_loop};
+//! # use betelgeuse_http::{Response, Serve};
+//! # fn main() -> std::io::Result<()> {
+//! # let io_loop = io_loop(Global)?;
+//! # let socket: Box<dyn IOSocket> = unimplemented!();
+//! let mut serve = Serve::new(Global, socket);
+//!
+//! while !serve.is_done() {
+//!     if let Some(request) = serve.step()? {
+//!         let status = if request.target() == "/" { 200 } else { 404 };
+//!         serve.respond(&Response::with_status(Global, status))?;
+//!     }
+//!     io_loop.step()?;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Accepting connections and deciding how many to hold is left to the caller,
+//! as it is everywhere else in Betelgeuse: a server keeps its `Serve`s wherever
+//! it keeps its connections and steps each one every tick.
+//!
 //! # Scope
 //!
-//! Plain HTTP/1.1 over TCP, one request per connection, response buffered in
-//! memory. No TLS, no redirects, no content decoding, no connection reuse, no
-//! name resolution: the caller passes an already-resolved [`SocketAddr`](std::net::SocketAddr).
+//! Plain HTTP/1.1 over TCP. No TLS, no content decoding, no name resolution:
+//! the client is given an already-resolved
+//! [`SocketAddr`](std::net::SocketAddr).
+//!
+//! The client makes one request per connection, buffers the response in
+//! memory, and does not follow redirects.
+//!
+//! The server keeps a connection alive across requests and serves pipelined
+//! ones in order. It buffers each request in memory, and sends a response
+//! either from memory or in pieces the caller supplies as the socket drains.
+//! A response is always framed by `Content-Length`; chunked responses and
+//! timeouts are not implemented.
 //!
 //! # Memory
 //!
@@ -56,9 +99,11 @@ mod body;
 mod fetch;
 mod request;
 mod response;
+mod serve;
 mod text;
 
 pub use fetch::Fetch;
 pub use request::Request;
 pub use response::{Head, Headers, Response};
+pub use serve::Serve;
 pub use text::Text;

@@ -1,6 +1,6 @@
 //! Response head parsing and the response value handed back to the caller.
 
-use std::{alloc::Allocator, io};
+use std::{alloc::Allocator, io, io::Write as _};
 
 use crate::text::Text;
 
@@ -80,6 +80,24 @@ impl<A: Allocator + Clone> Headers<A> {
     /// Returns the allocator the fields are stored in.
     pub fn allocator(&self) -> &A {
         self.fields.allocator()
+    }
+
+    /// Rejects a field that would produce a malformed or ambiguous message
+    /// once encoded: a name that is not a token, or a value carrying a line
+    /// break or another control character.
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        for (name, value) in self.iter() {
+            if name.is_empty() || !name.bytes().all(is_tchar) {
+                return Err(invalid("malformed header field name"));
+            }
+            if value
+                .bytes()
+                .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < b' ' && b != b'\t'))
+            {
+                return Err(invalid("malformed header field value"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -205,6 +223,63 @@ impl<A: Allocator + Clone> Response<A> {
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
+
+    /// True for a status whose response never carries content (RFC 9110 §6.4.1).
+    pub(crate) fn forbids_content(&self) -> bool {
+        self.status == 204 || self.status == 304
+    }
+
+    /// Appends the status line and header fields to `out`.
+    ///
+    /// The framing fields are not the caller's to set: how long the content
+    /// is and whether the connection stays open are decided by the connection
+    /// the response is sent on, which passes them in here. A response that
+    /// sets one of them itself is refused, since two answers to either
+    /// question is how a peer is made to misread where a message ends.
+    ///
+    /// Nothing is appended unless the whole head is valid.
+    pub(crate) fn encode_head(
+        &self,
+        out: &mut Vec<u8, A>,
+        content_length: Option<u64>,
+        keep_alive: bool,
+    ) -> io::Result<()> {
+        self.validate()?;
+
+        // Writing to a `Vec` never fails.
+        let _ = write!(out, "HTTP/1.1 {} {}\r\n", self.status, self.reason);
+        for (name, value) in self.headers.iter() {
+            let _ = write!(out, "{name}: {value}\r\n");
+        }
+        if let Some(length) = content_length {
+            let _ = write!(out, "Content-Length: {length}\r\n");
+        }
+        let connection = if keep_alive { "keep-alive" } else { "close" };
+        let _ = write!(out, "Connection: {connection}\r\n\r\n");
+        Ok(())
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        // An interim 1xx response is not a response to hand a caller, and a
+        // status line has room for exactly three digits.
+        if !(200..=999).contains(&self.status) {
+            return Err(invalid("response status must be a final status code"));
+        }
+        if self
+            .reason
+            .bytes()
+            .any(|b| (b < b' ' && b != b'\t') || b == 0x7f)
+        {
+            return Err(invalid("malformed reason phrase"));
+        }
+        self.headers.validate()?;
+        for name in ["content-length", "transfer-encoding", "connection"] {
+            if self.headers.contains(name) {
+                return Err(invalid("response sets a field the connection owns"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<A: Allocator + Clone> Clone for Response<A> {
@@ -302,20 +377,28 @@ pub fn parse_head<A: Allocator + Clone>(
     let mut lines = crlf_lines(&buf[..end]);
     let status_line = lines.next().ok_or_else(|| invalid("empty response head"))?;
     let (status, reason) = parse_status_line(status_line, allocator.clone())?;
-
-    let mut fields = Vec::new_in(allocator.clone());
-    for line in lines {
-        fields.push(parse_header_line(line, allocator.clone())?);
-    }
+    let headers = parse_header_lines(lines, allocator)?;
 
     Ok(Some((
         Head {
             status,
             reason,
-            headers: Headers { fields },
+            headers,
         },
         end + 4,
     )))
+}
+
+/// Parses the field lines that follow the first line of a message head.
+pub fn parse_header_lines<'a, A: Allocator + Clone>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    allocator: A,
+) -> io::Result<Headers<A>> {
+    let mut fields = Vec::new_in(allocator.clone());
+    for line in lines {
+        fields.push(parse_header_line(line, allocator.clone())?);
+    }
+    Ok(Headers { fields })
 }
 
 /// Parses `HTTP/1.x <status> [reason]`.
@@ -350,7 +433,7 @@ fn parse_header_line<A: Allocator + Clone>(
     allocator: A,
 ) -> io::Result<(Text<A>, Text<A>)> {
     if line.starts_with(b" ") || line.starts_with(b"\t") {
-        return Err(invalid("obsolete line folding in response header"));
+        return Err(invalid("obsolete line folding in header"));
     }
 
     let colon = line
@@ -397,7 +480,7 @@ fn trim_ascii_whitespace(mut text: &[u8]) -> &[u8] {
 }
 
 /// Splits `text` on CRLF, yielding the lines without their terminators.
-fn crlf_lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub fn crlf_lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -536,6 +619,57 @@ mod tests {
         assert_eq!(response.reason(), "");
         assert!(response.headers().is_empty());
         assert!(response.body().is_empty());
+    }
+
+    fn encoded(response: &Response<Global>, length: Option<u64>, keep_alive: bool) -> String {
+        let mut out = Vec::new_in(Global);
+        response
+            .encode_head(&mut out, length, keep_alive)
+            .expect("encode");
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn encodes_a_head_with_the_connections_framing() {
+        let response = Response::with_status(Global, 200).with_header("Content-Type", "text/plain");
+        assert_eq!(
+            encoded(&response, Some(5), true),
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: text/plain\r\n\
+             Content-Length: 5\r\n\
+             Connection: keep-alive\r\n\r\n"
+        );
+        assert_eq!(
+            encoded(&Response::with_status(Global, 204), None, false),
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn refuses_to_encode_a_malformed_head() {
+        let ok = || Response::with_status(Global, 200);
+        for response in [
+            Response::with_status(Global, 100),
+            Response::with_status(Global, 1000),
+            Response::new(
+                200,
+                Text::from_str_in("OK\r\nInjected: 1", Global),
+                Headers::new_in(Global),
+                Vec::new_in(Global),
+            ),
+            ok().with_header("Bad Name", "1"),
+            ok().with_header("X", "a\r\nInjected: 1"),
+            ok().with_header("Content-Length", "3"),
+            ok().with_header("transfer-encoding", "chunked"),
+            ok().with_header("Connection", "close"),
+        ] {
+            let mut out = Vec::new_in(Global);
+            assert!(
+                response.encode_head(&mut out, Some(0), true).is_err(),
+                "expected refusal: {response:?}"
+            );
+            assert!(out.is_empty(), "a refused head must not be written");
+        }
     }
 
     #[test]
