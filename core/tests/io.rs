@@ -6,12 +6,13 @@
 //! `IOLoopHandle`, and `free_port` hands out an ephemeral TCP port. Each test
 //! pumps the loop with `while !c.has_result() { io_loop.step()?; }` directly.
 
-#![feature(allocator_api)]
+#![feature(allocator_api, tcp_linger)]
 
 use std::{
     alloc::Global,
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
+    time::Duration,
 };
 
 use betelgeuse::{
@@ -378,6 +379,37 @@ io_test! {
         let mut reply = [0u8; 4];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"pong");
+        Ok(())
+    }
+}
+
+io_test! {
+    fn accept_succeeds_after_peer_reset(io_loop) -> io::Result<()> {
+        let port = free_port();
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+
+        let listener = io_loop.io().socket()?;
+        listener.bind(addr)?;
+
+        let client = TcpStream::connect(addr).unwrap();
+        client.set_linger(Some(Duration::ZERO)).unwrap();
+        drop(client);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut accept_c = AcceptCompletion::new();
+        listener.accept(&mut accept_c)?;
+        while !accept_c.has_result() {
+            io_loop.step()?;
+        }
+        let accepted = accept_c.take_result().unwrap()?;
+
+        let mut recv_c = RecvCompletion::new();
+        accepted.recv(&mut recv_c, 32)?;
+        while !recv_c.has_result() {
+            io_loop.step()?;
+        }
+        let err = recv_c.take_result().unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
         Ok(())
     }
 }
