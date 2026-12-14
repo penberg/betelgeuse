@@ -3,7 +3,7 @@
 use std::{alloc::Allocator, io, io::Write as _};
 
 use crate::{
-    response::{invalid, is_tchar},
+    response::{Headers, invalid, is_tchar},
     text::Text,
 };
 
@@ -19,7 +19,7 @@ pub struct Request<A: Allocator + Clone> {
     allocator: A,
     method: Text<A>,
     target: Text<A>,
-    headers: Vec<(Text<A>, Text<A>), A>,
+    headers: Headers<A>,
     body: Vec<u8, A>,
 }
 
@@ -30,7 +30,7 @@ impl<A: Allocator + Clone> Request<A> {
         Self {
             method: Text::from_str_in(method, allocator.clone()),
             target: Text::from_str_in(target, allocator.clone()),
-            headers: Vec::new_in(allocator.clone()),
+            headers: Headers::new_in(allocator.clone()),
             body: Vec::new_in(allocator.clone()),
             allocator,
         }
@@ -64,10 +64,7 @@ impl<A: Allocator + Clone> Request<A> {
     /// Adds a header field. Fields are sent in the order they are added, and
     /// one added here overrides the default this client would otherwise send.
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((
-            Text::from_str_in(name, self.allocator.clone()),
-            Text::from_str_in(value, self.allocator.clone()),
-        ));
+        self.headers.push(name, value);
         self
     }
 
@@ -85,6 +82,16 @@ impl<A: Allocator + Clone> Request<A> {
     /// Returns the request target.
     pub fn target(&self) -> &str {
         &self.target
+    }
+
+    /// Returns every header field.
+    pub fn headers(&self) -> &Headers<A> {
+        &self.headers
+    }
+
+    /// Returns the value of the first header field named `name`.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
     }
 
     /// Returns the request body.
@@ -119,16 +126,16 @@ impl<A: Allocator + Clone> Request<A> {
         // Writing to a `Vec` never fails, so the results are discarded the way
         // `write!` to a `String` would be.
         let _ = write!(out, "{} {} HTTP/1.1\r\n", self.method, self.target);
-        if !self.has_header("host") {
+        if !self.headers.contains("host") {
             let _ = write!(out, "Host: {default_host}\r\n");
         }
-        for (name, value) in &self.headers {
+        for (name, value) in self.headers.iter() {
             let _ = write!(out, "{name}: {value}\r\n");
         }
-        if !self.has_header("content-length") && self.sends_content() {
+        if !self.headers.contains("content-length") && self.sends_content() {
             let _ = write!(out, "Content-Length: {}\r\n", self.body.len());
         }
-        if !self.has_header("connection") {
+        if !self.headers.contains("connection") {
             out.extend_from_slice(b"Connection: close\r\n");
         }
         out.extend_from_slice(b"\r\n");
@@ -168,12 +175,6 @@ impl<A: Allocator + Clone> Request<A> {
                 .any(|method| self.method.eq_ignore_ascii_case(method))
     }
 
-    fn has_header(&self, name: &str) -> bool {
-        self.headers
-            .iter()
-            .any(|(field, _)| field.eq_ignore_ascii_case(name))
-    }
-
     /// Rejects anything that would produce a malformed or ambiguous request.
     fn validate(&self) -> io::Result<()> {
         if self.method.is_empty() || !self.method.bytes().all(is_tchar) {
@@ -189,7 +190,7 @@ impl<A: Allocator + Clone> Request<A> {
         {
             return Err(invalid("malformed request target"));
         }
-        for (name, value) in &self.headers {
+        for (name, value) in self.headers.iter() {
             if name.is_empty() || !name.bytes().all(is_tchar) {
                 return Err(invalid("malformed header field name"));
             }
@@ -231,13 +232,8 @@ impl<A: Allocator + Clone, B: Allocator + Clone> PartialEq<Request<B>> for Reque
     fn eq(&self, other: &Request<B>) -> bool {
         self.method == other.method
             && self.target == other.target
+            && self.headers == other.headers
             && self.body == other.body
-            && self.headers.len() == other.headers.len()
-            && self
-                .headers
-                .iter()
-                .zip(other.headers.iter())
-                .all(|((ln, lv), (rn, rv))| ln == rn && lv == rv)
     }
 }
 
@@ -302,6 +298,19 @@ mod tests {
         assert!(encoded.contains("Connection: keep-alive\r\n"));
         assert!(!encoded.contains("Connection: close"));
         assert!(encoded.contains("Accept: */*\r\n"));
+    }
+
+    #[test]
+    fn header_fields_can_be_read_back() {
+        let request = Request::get(Global, "/")
+            .with_header("Accept", "text/html")
+            .with_header("accept", "*/*");
+        assert_eq!(request.header("ACCEPT"), Some("text/html"));
+        assert_eq!(
+            request.headers().get_all("accept").collect::<Vec<_>>(),
+            ["text/html", "*/*"]
+        );
+        assert_eq!(request.header("host"), None);
     }
 
     #[test]

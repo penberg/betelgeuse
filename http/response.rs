@@ -7,14 +7,14 @@ use crate::text::Text;
 /// Default ceiling on the size of a response head.
 pub const DEFAULT_MAX_HEAD_BYTES: usize = 64 * 1024;
 
-/// A parsed set of HTTP header fields, in the order the peer sent them.
+/// A set of HTTP header fields, in the order they were sent or added.
 ///
 /// Lookups are case-insensitive, as required by HTTP/1.1. A field may appear
 /// more than once; [`Headers::get`] returns the first occurrence and
 /// [`Headers::get_all`] returns every one.
 ///
-/// Field names and values are owned by the allocator the request was made
-/// with, not by the global one.
+/// Field names and values are owned by the allocator the set was created in,
+/// not by the global one.
 pub struct Headers<A: Allocator + Clone> {
     fields: Vec<(Text<A>, Text<A>), A>,
 }
@@ -25,6 +25,18 @@ impl<A: Allocator + Clone> Headers<A> {
         Self {
             fields: Vec::new_in(allocator),
         }
+    }
+
+    /// Appends a field, copying `name` and `value` into the set's allocator.
+    ///
+    /// Nothing is checked here. A message is validated as a whole when it is
+    /// encoded, so a malformed field fails the message it was added to.
+    pub fn push(&mut self, name: &str, value: &str) {
+        let allocator = self.fields.allocator().clone();
+        self.fields.push((
+            Text::from_str_in(name, allocator.clone()),
+            Text::from_str_in(value, allocator),
+        ));
     }
 
     /// Returns the value of the first field named `name`.
@@ -60,7 +72,7 @@ impl<A: Allocator + Clone> Headers<A> {
         self.fields.len()
     }
 
-    /// Returns true when the response carried no header fields.
+    /// Returns true when the set holds no header fields.
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
