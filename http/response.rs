@@ -139,6 +139,33 @@ impl<A: Allocator + Clone> Response<A> {
         }
     }
 
+    /// Creates a response with `status` and the standard reason phrase for
+    /// it, no header fields, and an empty body.
+    ///
+    /// This is where a server starts; [`Response::with_header`] and
+    /// [`Response::with_body`] fill in the rest. A status this crate has no
+    /// phrase for gets an empty one, which HTTP allows.
+    pub fn with_status(allocator: A, status: u16) -> Self {
+        Self {
+            status,
+            reason: Text::from_str_in(reason_phrase(status), allocator.clone()),
+            headers: Headers::new_in(allocator.clone()),
+            body: Vec::new_in(allocator),
+        }
+    }
+
+    /// Adds a header field. Fields are sent in the order they are added.
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push(name, value);
+        self
+    }
+
+    /// Sets the response body, which must already be allocated in `A`.
+    pub fn with_body(mut self, body: Vec<u8, A>) -> Self {
+        self.body = body;
+        self
+    }
+
     /// Returns the status code.
     pub fn status(&self) -> u16 {
         self.status
@@ -212,6 +239,48 @@ impl<A: Allocator + Clone, B: Allocator + Clone> PartialEq<Response<B>> for Resp
 }
 
 impl<A: Allocator + Clone> Eq for Response<A> {}
+
+/// Returns the standard reason phrase for `status` (RFC 9110 §15), or an empty
+/// string for a status this crate does not know.
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        _ => "",
+    }
+}
 
 /// Parses a response head out of `buf`, allocating its text in `allocator`.
 ///
@@ -443,6 +512,30 @@ mod tests {
         ] {
             assert!(parse(head).is_err(), "expected rejection: {head:?}");
         }
+    }
+
+    #[test]
+    fn a_response_is_built_from_a_status() {
+        let mut body = Vec::new_in(Global);
+        body.extend_from_slice(b"gone");
+        let response = Response::with_status(Global, 404)
+            .with_header("Content-Type", "text/plain")
+            .with_header("X-Trace", "abc")
+            .with_body(body);
+
+        assert_eq!(response.status(), 404);
+        assert_eq!(response.reason(), "Not Found");
+        assert_eq!(response.header("content-type"), Some("text/plain"));
+        assert_eq!(response.headers().len(), 2);
+        assert_eq!(response.body(), b"gone");
+    }
+
+    #[test]
+    fn an_unknown_status_has_an_empty_reason() {
+        let response = Response::with_status(Global, 299);
+        assert_eq!(response.reason(), "");
+        assert!(response.headers().is_empty());
+        assert!(response.body().is_empty());
     }
 
     #[test]
