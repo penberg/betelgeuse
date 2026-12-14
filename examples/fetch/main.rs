@@ -1,9 +1,9 @@
 //! Fetches one URL path over plain HTTP and prints the response.
 //!
-//! Usage: `cargo run -p betelgeuse-http --example fetch -- <addr> [path]`
+//! Usage: `cargo run --example fetch -- <addr> [path]`
 //!
 //! ```text
-//! cargo run -p betelgeuse-http --example fetch -- 127.0.0.1:8080 /
+//! cargo run --example fetch -- 127.0.0.1:8080 /
 //! ```
 
 #![feature(allocator_api)]

@@ -9,10 +9,6 @@ description = "HTTP/1.1 client for Betelgeuse"
 [lib]
 path = "lib.rs"
 
-[[example]]
-name = "fetch"
-path = "examples/fetch/main.rs"
-
 [[bench]]
 name = "fetch"
 path = "benches/fetch.rs"

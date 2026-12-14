@@ -1,0 +1,24 @@
+[package]
+name = "betelgeuse-examples"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Examples for Betelgeuse"
+publish = false
+
+[[example]]
+name = "echo"
+path = "echo/main.rs"
+
+[[example]]
+name = "fetch"
+path = "fetch/main.rs"
+
+[[example]]
+name = "memcached"
+path = "memcached/main.rs"
+
+[dev-dependencies]
+betelgeuse = { path = "../core" }
+betelgeuse-http = { path = "../http" }
