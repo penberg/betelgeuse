@@ -8,7 +8,8 @@ pub const READ_CHUNK: usize = 8192;
 pub enum ConnectionStep {
     /// Slot is still alive — either nothing was ready or it advanced.
     Continue,
-    /// The peer hung up or sent zero; the owner should release the slot.
+    /// The peer hung up, reset the connection, or sent zero; the owner should
+    /// release the slot.
     Close,
 }
 
@@ -60,10 +61,15 @@ impl Connection {
     }
 
     fn complete_recv(&mut self) -> io::Result<ConnectionStep> {
-        let buf = self
+        let buf = match self
             .recv_completion
             .take_result()
-            .expect("step() guarantees a recv result is ready")?;
+            .expect("step() guarantees a recv result is ready")
+        {
+            Ok(buf) => buf,
+            Err(err) if is_peer_disconnect(&err) => return Ok(ConnectionStep::Close),
+            Err(err) => return Err(err),
+        };
         if buf.is_empty() {
             return Ok(ConnectionStep::Close);
         }
@@ -76,10 +82,15 @@ impl Connection {
     }
 
     fn complete_send(&mut self) -> io::Result<ConnectionStep> {
-        let written = self
+        let written = match self
             .send_completion
             .take_result()
-            .expect("step() guarantees a send result is ready")?;
+            .expect("step() guarantees a send result is ready")
+        {
+            Ok(n) => n,
+            Err(err) if is_peer_disconnect(&err) => return Ok(ConnectionStep::Close),
+            Err(err) => return Err(err),
+        };
         if written == 0 {
             return Ok(ConnectionStep::Close);
         }
@@ -115,6 +126,19 @@ impl Connection {
         };
         socket.send(&mut self.send_completion, buf[*offset..].to_vec())
     }
+}
+
+/// Whether `err` means this connection's peer went away, which ends the
+/// connection but is no reason to stop the server.
+fn is_peer_disconnect(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::UnexpectedEof
+    )
 }
 
 impl SlabEntry for Connection {
