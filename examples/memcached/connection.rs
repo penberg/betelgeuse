@@ -278,7 +278,12 @@ impl ProtocolState {
                     self.queue_response(b"CLIENT_ERROR bad command line format\r\n");
                     return;
                 };
-                let Some(bytes) = parse_usize(parts.next()) else {
+                // The value is followed by CRLF, so a length that leaves no
+                // room for it can never be satisfied. Rejecting it here also
+                // keeps `process_input` from overflowing when it adds the two.
+                let Some(bytes) = parse_usize(parts.next())
+                    .filter(|bytes| bytes.checked_add(CRLF.len()).is_some())
+                else {
                     self.queue_response(b"CLIENT_ERROR bad command line format\r\n");
                     return;
                 };
@@ -453,6 +458,38 @@ mod tests {
             proto.write_buf,
             b"STORED\r\nVALUE key\xff 7 3\r\nabc\r\nEND\r\n"
         );
+    }
+
+    #[test]
+    fn rejects_value_length_that_overflows() {
+        for length in [usize::MAX, usize::MAX - 1] {
+            let mut proto = ProtocolState::default();
+            let mut store = HashMap::new();
+
+            proto
+                .read_buf
+                .extend_from_slice(format!("set key 0 0 {length}\r\n").as_bytes());
+            proto.process_input(&mut store);
+
+            assert!(store.is_empty());
+            assert_eq!(proto.write_buf, b"CLIENT_ERROR bad command line format\r\n");
+        }
+    }
+
+    #[test]
+    fn accepts_largest_value_length_that_fits() {
+        let mut proto = ProtocolState::default();
+        let mut store = HashMap::new();
+
+        // Nothing is stored or answered until the value arrives.
+        let length = usize::MAX - CRLF.len();
+        proto
+            .read_buf
+            .extend_from_slice(format!("set key 0 0 {length}\r\nabc\r\n").as_bytes());
+        proto.process_input(&mut store);
+
+        assert!(store.is_empty());
+        assert!(proto.write_buf.is_empty());
     }
 
     #[test]
