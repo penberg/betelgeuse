@@ -4,7 +4,7 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "HTTP/1.1 client for Betelgeuse"
+description = "HTTP/1.1 client and server for Betelgeuse"
 
 [lib]
 path = "lib.rs"

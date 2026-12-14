@@ -60,6 +60,7 @@ Out of scope: wire protocols, framing, buffer pools, state machines, WAL, consen
 - [`examples/echo`](examples/echo/README.md) - minimal TCP echo server showing the basic `server.step(); io_loop.step();` shape.
 - [`examples/memcached`](examples/memcached/README.md) - in-memory memcached-style server using the same completion-driven model on a less trivial protocol.
 - [`examples/fetch`](examples/fetch/main.rs) - HTTP/1.1 client that fetches one URL path with `betelgeuse-http` and prints the response.
+- [`examples/httpd`](examples/httpd/README.md) - static file HTTP/1.1 server that streams files from disk to sockets, with `betelgeuse-http` speaking HTTP.
 
 ## 🚀 Projects Using Betelgeuse
 

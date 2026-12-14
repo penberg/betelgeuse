@@ -1,13 +1,17 @@
-//! Response body framing.
+//! Message body framing.
 //!
-//! HTTP/1.1 delimits a response body in one of four ways, and which one applies
-//! is decided entirely by the response head (RFC 9112 §6.3). [`BodyDecoder`]
-//! captures that decision once and then consumes bytes incrementally, so a body
-//! may arrive split across any number of `recv` completions.
+//! HTTP/1.1 delimits a body in one of four ways, and which one applies is
+//! decided entirely by the head of the message it follows (RFC 9112 §6.3).
+//! [`BodyDecoder`] captures that decision once and then consumes bytes
+//! incrementally, so a body may arrive split across any number of `recv`
+//! completions.
 
 use std::{alloc::Allocator, io};
 
-use crate::response::{Head, Headers, find, invalid};
+use crate::{
+    request::Reject,
+    response::{Head, Headers, find, invalid},
+};
 
 /// Largest chunk-size or trailer line accepted in a chunked body.
 const MAX_CHUNK_LINE: usize = 1024;
@@ -20,14 +24,15 @@ pub enum BodyStatus {
 }
 
 pub enum BodyDecoder {
-    /// The status line forbids a body: HEAD, 1xx, 204, or 304.
+    /// There is no body: a response to HEAD or with a 1xx, 204, or 304
+    /// status, or a request that declares none.
     Empty,
     /// `Content-Length` gave an exact size.
     Length { remaining: u64 },
     /// `Transfer-Encoding: chunked`.
     Chunked { state: ChunkState },
-    /// Neither framing header is present, so the body ends when the peer
-    /// closes the connection.
+    /// Neither framing header is present on a response, so the body ends when
+    /// the peer closes the connection.
     UntilEof,
 }
 
@@ -71,6 +76,46 @@ impl BodyDecoder {
             Some(remaining) => Ok(Self::Length { remaining }),
             None => Ok(Self::UntilEof),
         }
+    }
+
+    /// Chooses the framing a request's header fields declare.
+    ///
+    /// A request cannot be delimited by closing the connection, since the
+    /// client is still waiting on it for the response. One that declares no
+    /// framing therefore has no body.
+    pub fn for_request<A: Allocator + Clone>(headers: &Headers<A>) -> Result<Self, Reject> {
+        let length = content_length(headers).map_err(|_| Reject(400))?;
+
+        if headers.contains("transfer-encoding") {
+            // A response carrying both lets chunked win. A request doing so is
+            // the classic way to have two parsers disagree on where it ends,
+            // and RFC 9112 §6.1 allows refusing it.
+            if length.is_some() {
+                return Err(Reject(400));
+            }
+            let mut codings = headers
+                .get_all("transfer-encoding")
+                .flat_map(|value| value.split(','))
+                .map(str::trim);
+            return match (codings.next(), codings.next()) {
+                (Some(coding), None) if coding.eq_ignore_ascii_case("chunked") => {
+                    Ok(Self::Chunked {
+                        state: ChunkState::Size,
+                    })
+                }
+                _ => Err(Reject(501)),
+            };
+        }
+
+        Ok(match length {
+            Some(remaining) if remaining > 0 => Self::Length { remaining },
+            _ => Self::Empty,
+        })
+    }
+
+    /// True when the message has no body to wait for.
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
     }
 
     /// Consumes as much of `input` as belongs to the body, appending the
@@ -134,8 +179,11 @@ impl BodyDecoder {
 fn content_length<A: Allocator + Clone>(headers: &Headers<A>) -> io::Result<Option<u64>> {
     let mut length = None;
     for value in headers.get_all("content-length") {
+        // `u64::from_str` alone would let a leading `+` through.
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid("malformed content-length"));
+        }
         let parsed: u64 = value
-            .trim()
             .parse()
             .map_err(|_| invalid("malformed content-length"))?;
         match length {
@@ -378,5 +426,50 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn request_framing(fields: &[(&str, &str)]) -> Result<BodyDecoder, Reject> {
+        BodyDecoder::for_request(&head(200, fields).headers)
+    }
+
+    #[test]
+    fn a_request_without_framing_has_no_body() {
+        assert!(request_framing(&[]).unwrap().is_empty());
+        assert!(
+            request_framing(&[("content-length", "0")])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_request_declares_its_body_by_length_or_chunking() {
+        assert!(matches!(
+            request_framing(&[("content-length", "12")]),
+            Ok(BodyDecoder::Length { remaining: 12 })
+        ));
+        assert!(matches!(
+            request_framing(&[("transfer-encoding", "Chunked")]),
+            Ok(BodyDecoder::Chunked { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_request_framing_that_is_ambiguous_or_unsupported() {
+        let status = |fields: &[(&str, &str)]| match request_framing(fields) {
+            Err(Reject(status)) => status,
+            Ok(_) => panic!("expected rejection: {fields:?}"),
+        };
+        assert_eq!(status(&[("content-length", "+3")]), 400);
+        assert_eq!(
+            status(&[("content-length", "3"), ("content-length", "4")]),
+            400
+        );
+        assert_eq!(
+            status(&[("content-length", "3"), ("transfer-encoding", "chunked")]),
+            400
+        );
+        assert_eq!(status(&[("transfer-encoding", "gzip")]), 501);
+        assert_eq!(status(&[("transfer-encoding", "gzip, chunked")]), 501);
     }
 }
