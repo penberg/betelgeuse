@@ -5,7 +5,7 @@
 <h1>Betelgeuse</h1>
 
 <p>
-  <b>Completion-based I/O for Rust. No runtime, no hidden tasks.</b>
+  <b>Asynchronous I/O for Rust, without <code>async</code>. Nothing runs implicitly.</b>
 </p>
 
 <p>
