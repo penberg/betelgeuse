@@ -16,9 +16,17 @@ name = "fetch"
 path = "fetch/main.rs"
 
 [[example]]
+name = "httpd"
+path = "httpd/main.rs"
+# Examples are only compiled by `cargo test` unless they opt in. This one has
+# unit tests and end-to-end tests worth running in CI.
+test = true
+
+[[example]]
 name = "memcached"
 path = "memcached/main.rs"
 
 [dev-dependencies]
 betelgeuse = { path = "../core" }
 betelgeuse-http = { path = "../http" }
+tempfile = "3"
