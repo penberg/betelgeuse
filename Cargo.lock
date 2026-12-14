@@ -56,6 +56,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "betelgeuse-examples"
+version = "0.1.0"
+dependencies = [
+ "betelgeuse",
+ "betelgeuse-http",
+]
+
+[[package]]
 name = "betelgeuse-http"
 version = "0.1.0"
 dependencies = [
